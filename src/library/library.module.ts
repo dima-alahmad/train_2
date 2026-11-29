@@ -18,17 +18,23 @@ import { RequestTimingInterceptor } from './interceptors/time.interceptor.js';
 import { ResponseEnvelopeInterceptor } from './interceptors/responseenvelope.interceptor.js';
 import { JwtModule } from '@nestjs/jwt';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
+import { AuthController } from '../auth/auth.controller.js';
+import { AuthService } from '../auth/auth.service.js';
 
 @Module({
   imports: [
     JwtModule.register({
       global: true,
-      secret: process.env.JWT_SECRET,
-      signOptions: { expiresIn: '1h' },
     }),
   ],
-  controllers: [BorrowablesController, UsersController, LoansController],
+  controllers: [
+    AuthController,
+    BorrowablesController,
+    UsersController,
+    LoansController,
+  ],
   providers: [
+    AuthService,
     BorrowablesService,
     UsersService,
     LoansService,

@@ -4,6 +4,7 @@ import type {
   SearchCriteria,
   UserChanges,
   UserId,
+  UserRole,
 } from './library.types.js';
 
 export abstract class Borrowable {
@@ -111,6 +112,7 @@ export class User {
   constructor(
     public name: string,
     private email: string,
+    public readonly role: UserRole = 'member',
   ) {
     this.id = User.nextId++;
   }

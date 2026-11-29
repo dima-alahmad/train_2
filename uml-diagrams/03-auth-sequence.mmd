@@ -1,0 +1,47 @@
+sequenceDiagram
+    actor Client as العميل
+    participant Guard as JwtAuthGuard
+    participant Controller as AuthController
+    participant Auth as AuthService
+    participant Users as UsersService
+    participant JWT as JwtService
+    participant Sessions as Refresh sessions Map
+
+    Client->>Controller: POST /auth/register {name,email,password}
+    Note over Controller,Guard: @Public() يتجاوز JwtAuthGuard
+    Controller->>Auth: register(userData)
+    Auth->>Auth: scrypt(password, random salt)
+    Auth->>Users: createAuthenticatedUser(..., passwordHash)
+    Users-->>Auth: User(role=member)
+    Auth->>JWT: توقيع Access Token بمفتاح access
+    Auth->>JWT: توقيع Refresh Token بمفتاح refresh
+    Auth->>Sessions: تخزين SHA-256(refreshToken) مع userId ووقت الانتهاء
+    Auth-->>Client: accessToken + refreshToken
+
+    Client->>Controller: POST /auth/login {email,password}
+    Controller->>Auth: login(email,password)
+    Auth->>Users: findCredentialsByEmail(email)
+    Users-->>Auth: User + passwordHash
+    Auth->>Auth: scrypt ثم مقارنة ثابتة التوقيت
+    Auth->>JWT: إصدار Access وRefresh جديدين
+    Auth->>Sessions: تخزين بصمة Refresh Token
+    Auth-->>Client: زوج التوكنات الجديد
+
+    Client->>Guard: طلب محمي مع Authorization: Bearer accessToken
+    Guard->>JWT: التحقق بمفتاح access ومن tokenUse=access
+    Guard-->>Client: يسمح باستمرار الطلب
+
+    Client->>Controller: POST /auth/refresh {refreshToken}
+    Controller->>Auth: refresh(refreshToken)
+    Auth->>JWT: التحقق بمفتاح refresh ومن tokenUse=refresh
+    Auth->>Sessions: البحث عن بصمة التوكن
+    Sessions-->>Auth: جلسة فعّالة
+    Auth->>Sessions: حذف البصمة القديمة
+    Auth->>JWT: إصدار زوج جديد
+    Auth->>Sessions: تخزين بصمة Refresh Token الجديدة
+    Auth-->>Client: زوج جديد؛ التوكن القديم لم يعد صالحًا للتجديد
+
+    Client->>Controller: POST /auth/logout {refreshToken}
+    Controller->>Auth: logout(refreshToken)
+    Auth->>Sessions: حذف بصمة Refresh Token
+    Auth-->>Client: 204 No Content

@@ -1,0 +1,34 @@
+flowchart LR
+    Client["العميل HTTP"] --> Nest["NestJS bootstrap<br/>main.ts"]
+    Nest --> App["AppModule"]
+    App --> Library["LibraryModule"]
+    App --> RootController["AppController<br/>GET /"]
+    Library --> AuthController["AuthController<br/>/auth"]
+    Library --> UsersController["UsersController<br/>/users"]
+    Library --> BorrowablesController["BorrowablesController<br/>/borrowables"]
+    Library --> LoansController["LoansController<br/>/loans"]
+
+    AuthController --> AuthService
+    UsersController --> UsersService
+    BorrowablesController --> BorrowablesService
+    LoansController --> LoansService
+    LoansService --> UsersService
+    LoansService --> BorrowablesService
+    AuthService --> UsersService
+    AuthService --> JwtService["JwtService"]
+
+    UsersService --> UserMap["Map: users + password hashes"]
+    BorrowablesService --> ItemMap["Map: borrowable items"]
+    LoansService --> LoanList["Array: loan records"]
+    AuthService --> RefreshMap["Map: SHA-256 refresh-token digests"]
+
+    Request["كل طلب HTTP محمي"] --> JwtGuard["JwtAuthGuard"]
+    JwtGuard --> RoleGuard["RolesGuard"]
+    RoleGuard --> Route["Controller route"]
+    Route --> Service["Service"]
+
+    Library -. "middleware للـUsers/Borrowables/Loans فقط" .-> Middleware["libraryMiddleware"]
+    Library -. "ردود ناجحة" .-> Envelope["ResponseEnvelopeInterceptor"]
+    Library -. "قياس زمن الطلب" .-> Timing["RequestTimingInterceptor"]
+    Nest -. "أخطاء HTTP" .-> Filter["GlobalHttpExceptionFilter"]
+    App -. "tracing/metrics" .-> Observe["NestJS Observe"]

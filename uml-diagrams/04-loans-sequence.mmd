@@ -1,0 +1,42 @@
+sequenceDiagram
+    actor Client as العميل
+    participant Jwt as JwtAuthGuard
+    participant Roles as RolesGuard
+    participant Controller as LoansController
+    participant Helpers as assertUserAccess
+    participant Loans as LoansService
+    participant Users as UsersService
+    participant Items as BorrowablesService
+    participant User as User
+    participant Item as Borrowable
+
+    Client->>Jwt: POST /loans/borrow + Access Token
+    Jwt->>Roles: التحقق من صلاحية Access Token
+    Roles->>Controller: الدور admin أو member
+    Controller->>Helpers: assertUserAccess(userId, role, actorId)
+    Helpers-->>Controller: يسمح للـadmin أو لمالك الحساب
+    Controller->>Loans: borrowAsync(userId, target)
+    Loans->>Users: findById(userId)
+    Loans->>Items: findBorrowableOrThrow(target)
+    Items-->>Loans: المادة المطابقة الوحيدة
+    Loans->>User: hasLoan(itemId)
+    Loans->>Item: borrow()
+    Item-->>Loans: تقليل النسخ المتاحة
+    Loans->>User: addLoan(itemId)
+    Loans->>Loans: إضافة [itemId, userId, dueDate]
+    Loans-->>Client: سجل الإعارة وتاريخ الاستحقاق
+
+    Client->>Jwt: PATCH /loans/:id/return + Access Token
+    Jwt->>Roles: التحقق من صلاحية Access Token
+    Roles->>Controller: الدور admin أو member
+    Controller->>Helpers: assertUserAccess(userId, role, actorId)
+    Helpers-->>Controller: يسمح للـadmin أو لمالك الحساب
+    Controller->>Loans: returnAsync(userId, query أو id)
+    Loans->>Users: findById(userId)
+    Loans->>Items: findBorrowableOrThrow(target)
+    Loans->>User: hasLoan(itemId)
+    Loans->>Item: returnItem()
+    Item-->>Loans: زيادة النسخ المتاحة
+    Loans->>User: removeLoan(itemId)
+    Loans->>Loans: حذف سجل الإعارة
+    Loans-->>Client: تأكيد الإرجاع

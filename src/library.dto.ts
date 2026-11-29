@@ -1,7 +1,13 @@
 import { Transform } from 'class-transformer';
 import { Allow, IsDefined, IsInt, IsOptional, Min } from 'class-validator';
 import type { BorrowableId, SearchCriteria } from './library/library.types.js';
-import { IsEmail, IsNotEmpty, IsString, Matches } from 'class-validator';
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsString,
+  Matches,
+  MinLength,
+} from 'class-validator';
 
 export class CreateUserDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
@@ -19,6 +25,31 @@ export class CreateUserDto {
   @IsNotEmpty({ message: 'Email is required' })
   @IsEmail({}, { message: 'Valid email is required' })
   email!: string;
+}
+
+export class RegisterDto extends CreateUserDto {
+  @IsString({ message: 'Password must be a string' })
+  @MinLength(12, { message: 'Password must be at least 12 characters long' })
+  password!: string;
+}
+
+export class LoginDto {
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsString({ message: 'Email must be a string' })
+  @IsEmail({}, { message: 'Valid email is required' })
+  email!: string;
+
+  @IsString({ message: 'Password must be a string' })
+  @MinLength(1, { message: 'Password is required' })
+  password!: string;
+}
+
+export class RefreshTokenDto {
+  @IsString({ message: 'Refresh token must be a string' })
+  @IsNotEmpty({ message: 'Refresh token is required' })
+  refreshToken!: string;
 }
 
 export type CreateBorrowableDto =

@@ -1,9 +1,13 @@
-process.loadEnvFile();
+import { existsSync } from 'node:fs';
 import { NestFactory } from '@nestjs/core';
-import { AppModule, ObserveInstrument } from './app.module.js';
 import { GlobalHttpExceptionFilter } from './http-exception.filter.js';
 
 async function bootstrap() {
+  if (existsSync('.env')) {
+    process.loadEnvFile();
+  }
+
+  const { AppModule, ObserveInstrument } = await import('./app.module.js');
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
   });

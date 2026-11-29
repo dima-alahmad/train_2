@@ -32,7 +32,7 @@ describe('HTTP user ownership authorization', () => {
     role?: string;
     roles?: string[];
   }): Promise<string> {
-    return jwtService.signAsync(payload);
+    return jwtService.signAsync({ ...payload, tokenUse: 'access' });
   }
 
   function requestWithToken(
@@ -82,7 +82,7 @@ describe('HTTP user ownership authorization', () => {
 
     app = moduleRef.createNestApplication();
     app.useGlobalGuards(
-      new JwtAuthGuard(jwtService),
+      new JwtAuthGuard(jwtService, new Reflector()),
       new RolesGuard(new Reflector()),
     );
     await app.init();

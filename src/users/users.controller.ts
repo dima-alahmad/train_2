@@ -17,7 +17,6 @@ import { UsersService } from './users.service.js';
 import { DbIntPipe } from '../library/pipes/intpipe.js';
 import { Roles } from '../library/guards/roles.decorator.js';
 import { UpdateUserPipe } from '../library/pipes/update-user.pipe.js';
-import { Public } from '../library/guards/public.decorator.js';
 import {
   ActorRole,
   ActorUserId,
@@ -47,7 +46,7 @@ export class UsersController {
   }
 
   @Post()
-  @Public()
+  @Roles(['admin'])
   @HttpCode(HttpStatus.CREATED)
   createUser(
     @Body(new ValidationPipe({ transform: true, whitelist: true }))

@@ -1,0 +1,117 @@
+classDiagram
+    class AppModule
+    class LibraryModule
+    AppModule --> LibraryModule
+
+    class AuthController {
+        +register(RegisterDto)
+        +login(LoginDto)
+        +refresh(RefreshTokenDto)
+        +logout(RefreshTokenDto)
+    }
+    class UsersController
+    class BorrowablesController
+    class LoansController
+
+    class AuthService {
+        +register(userData)
+        +login(email, password)
+        +refresh(refreshToken)
+        +logout(refreshToken)
+        -issueTokenPair(user)
+        -refreshSessions
+    }
+    class UsersService {
+        -users
+        -passwordHashes
+        +createAuthenticatedUser(name, email, passwordHash)
+        +findCredentialsByEmail(email)
+        +findAuthenticatedUserById(id)
+        +findById(id)
+        +remove(id)
+    }
+    class BorrowablesService {
+        -items
+        +create(dto)
+        +replace(id, dto)
+        +update(id, changes)
+        +findById(id)
+        +findByCriteria(criteria)
+        +findBorrowableOrThrow(target)
+        +remove(id)
+    }
+    class LoansService {
+        -loans
+        -loanDays
+        +borrowAsync(userId, target)
+        +returnAsync(userId, target)
+        +activeLoans
+    }
+
+    LibraryModule --> AuthController
+    LibraryModule --> UsersController
+    LibraryModule --> BorrowablesController
+    LibraryModule --> LoansController
+    AuthController --> AuthService
+    UsersController --> UsersService
+    BorrowablesController --> BorrowablesService
+    LoansController --> LoansService
+    AuthService --> UsersService
+    LoansService --> UsersService
+    LoansService --> BorrowablesService
+
+    class Borrowable {
+        <<abstract>>
+        +id
+        +title
+        -totalCopies
+        -copiesNumber
+        +borrow()
+        +returnItem()
+        +getStatus()
+    }
+    class Book {
+        +pages
+        +author
+        +yearOfPublication
+        +release
+    }
+    class DVD {
+        +minutes
+    }
+    class Magazine {
+        +pages
+    }
+    Borrowable <|-- Book
+    Borrowable <|-- DVD
+    Borrowable <|-- Magazine
+    BorrowablesService o-- "0..*" Borrowable : manages
+
+    class User {
+        +id
+        +name
+        +role
+        -email
+        -borrowed: Set~BorrowableId~
+        +addLoan(id)
+        +removeLoan(id)
+        +hasLoan(id)
+        +hasActiveLoans()
+    }
+    UsersService o-- "0..*" User : manages
+    User ..> Borrowable : borrowed IDs
+
+    class LoanRecord {
+        <<tuple>>
+        BorrowableId
+        UserId
+        Date dueDate
+    }
+    LoansService ..> LoanRecord : stores
+
+    class UserRole {
+        <<type>>
+        admin
+        member
+    }
+    User --> UserRole
