@@ -25,12 +25,12 @@ import { assertUserAccess } from '../library/library.helpers.js';
 export class LoansController {
   constructor(private readonly loansService: LoansService) {}
 
-  @Get()
+  @Get('users/:id/active-loans')
   @Roles(['admin'])
-  getLoansHistory() {
-    return this.loansService.activeLoans;
-  }
 
+  getActiveLoans(@Param('id', DbIntPipe) userId: number) {
+    return this.loansService.getUserActiveLoans(userId);
+  }
   @Post('borrow')
   @Roles(['admin', 'member'])
   @HttpCode(HttpStatus.CREATED)
@@ -59,7 +59,6 @@ export class LoansController {
         loan,
         adminMeta: {
           processedBy: 'admin',
-          totalActiveLoans: this.loansService.activeLoans.length,
         },
       };
     }
@@ -74,7 +73,7 @@ export class LoansController {
   @Roles(['admin', 'member'])
   @HttpCode(HttpStatus.OK)
   async returnBorrowable(
-    @Param('id', DbIntPipe) BorrowableId: number,
+    @Param('id', DbIntPipe) borrowableId: number,
     @Body(
       new ValidationPipe({
         transform: true,
@@ -88,12 +87,20 @@ export class LoansController {
   ) {
     assertUserAccess(body.userId, actorRole, actorUserId);
 
-    await this.loansService.returnAsync(
-      body.userId,
-      body.query ?? BorrowableId,
-    );
+    await this.loansService.returnAsync(body.userId, borrowableId);
     return {
-      message: `Item #${BorrowableId} returned for user #${body.userId}`,
+      message: `Item #${borrowableId} returned for user #${body.userId}`,
     };
   }
+  @Get(':id/active-loans-count')
+@Roles(['admin', 'member'])
+async getActiveLoansCount(
+  @Param('id', DbIntPipe) id: number,
+  @ActorRole() actorRole?: UserRole,
+  @ActorUserId() actorUserId?: number,
+) {
+  assertUserAccess(id, actorRole, actorUserId);
+  const activeLoansCount = await this.loansService.countActiveLoansByUser(id);
+  return { userId: id, activeLoansCount };
+}
 }

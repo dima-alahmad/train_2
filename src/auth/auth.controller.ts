@@ -4,13 +4,17 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  UnauthorizedException,
   ValidationPipe,
 } from '@nestjs/common';
 import {
+  ChangePasswordDto,
   LoginDto,
   RefreshTokenDto,
   RegisterDto,
 } from '../library.dto.js';
+import { ActorUserId } from '../library/decorators/actor-role.decorator.js';
+import { AllowPasswordChange } from '../library/guards/must-change-password.decorator.js';
 import { Public } from '../library/guards/public.decorator.js';
 import { AuthService } from './auth.service.js';
 
@@ -51,10 +55,29 @@ export class AuthController {
   @Post('logout')
   @Public()
   @HttpCode(HttpStatus.NO_CONTENT)
-  logout(
+  async logout(
     @Body(new ValidationPipe({ transform: true, whitelist: true }))
     body: RefreshTokenDto,
-  ): void {
-    this.authService.logout(body.refreshToken);
+  ): Promise<void> {
+    await this.authService.logout(body.refreshToken);
+  }
+
+  @Post('change-password')
+  @HttpCode(HttpStatus.OK)
+  @AllowPasswordChange()
+  changePassword(
+    @Body(new ValidationPipe({ transform: true, whitelist: true }))
+    body: ChangePasswordDto,
+    @ActorUserId() userId?: number,
+  ) {
+    if (userId === undefined) {
+      throw new UnauthorizedException('Invalid access token subject');
+    }
+
+    return this.authService.changePassword(
+      userId,
+      body.currentPassword,
+      body.newPassword,
+    );
   }
 }

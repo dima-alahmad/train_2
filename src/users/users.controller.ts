@@ -12,7 +12,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { CreateUserDto, UpdateUserChangesDto } from '../library.dto.js';
+import { RegisterDto, UpdateUserChangesDto } from '../library.dto.js';
 import { UsersService } from './users.service.js';
 import { DbIntPipe } from '../library/pipes/intpipe.js';
 import { Roles } from '../library/guards/roles.decorator.js';
@@ -34,6 +34,12 @@ export class UsersController {
     return this.usersService.findAll();
   }
 
+  @Get('with-active-loans')
+  @Roles(['admin'])
+  findUsersWithActiveLoans() {
+    return this.usersService.findWithActiveLoans();
+  }
+
   @Get(':id')
   @Roles(['admin', 'member'])
   findUser(
@@ -50,9 +56,13 @@ export class UsersController {
   @HttpCode(HttpStatus.CREATED)
   createUser(
     @Body(new ValidationPipe({ transform: true, whitelist: true }))
-    userData: CreateUserDto,
+    userData: RegisterDto,
   ) {
-    return this.usersService.createUser(userData.name, userData.email);
+    return this.usersService.createUser(
+      userData.name,
+      userData.email,
+      userData.password,
+    );
   }
 
   @Patch(':id')
@@ -67,11 +77,11 @@ export class UsersController {
   @Delete(':id')
   @Roles(['admin'])
   @HttpCode(HttpStatus.NO_CONTENT)
-  deleteUser(
+  async deleteUser(
     @Param('id', DbIntPipe) id: number,
     @Res({ passthrough: true }) res: Response,
-  ) {
-    this.usersService.remove(id);
+  ): Promise<void> {
+    await this.usersService.remove(id);
     res.setHeader('X-Removed-User-Id', String(id));
   }
 }

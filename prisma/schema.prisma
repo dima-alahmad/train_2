@@ -1,0 +1,100 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  admin
+  member
+}
+
+enum BorrowableType {
+  BOOK
+  MAGAZINE
+  DVD
+}
+
+model User {
+  id                     Int            @id @default(autoincrement())
+  name                   String
+  email                  String         @unique
+  passwordHash           String
+  passwordChangeRequired Boolean        @default(false)
+  role                   UserRole       @default(member)
+  loans                  LoanRecord[]
+  refreshTokens          RefreshToken[]
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+}
+
+model RefreshToken {
+  id        Int      @id @default(autoincrement())
+  tokenHash String   @unique
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Borrowable {
+  id           Int            @id @default(autoincrement())
+  title        String
+  type         BorrowableType
+  totalCopies  Int
+  copiesNumber Int
+  book         Book?
+  magazine     Magazine?
+  dvd          DVD?
+  loans        LoanRecord[]
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+}
+
+model Book {
+  id                Int        @id @default(autoincrement())
+  borrowableId      Int        @unique
+  borrowable        Borrowable @relation(fields: [borrowableId], references: [id], onDelete: Cascade)
+  pages             Int
+  author            String
+  yearOfPublication Int
+  release           Int
+}
+
+model Magazine {
+  id           Int        @id @default(autoincrement())
+  borrowableId Int        @unique
+  borrowable   Borrowable @relation(fields: [borrowableId], references: [id], onDelete: Cascade)
+  pages        Int
+}
+
+model DVD {
+  id           Int        @id @default(autoincrement())
+  borrowableId Int        @unique
+  borrowable   Borrowable @relation(fields: [borrowableId], references: [id], onDelete: Cascade)
+  minutes      Int
+}
+
+model LoanRecord {
+  id           Int        @id @default(autoincrement())
+  userId       Int
+  borrowableId Int
+  user         User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  borrowable   Borrowable @relation(fields: [borrowableId], references: [id], onDelete: Cascade)
+  borrowedAt   DateTime   @default(now())
+  dueDate      DateTime
+  returnedAt   DateTime?
+
+  @@index([userId])
+  @@index([borrowableId])
+}

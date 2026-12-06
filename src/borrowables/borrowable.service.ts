@@ -3,12 +3,40 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
-import { Borrowable, Book, DVD, Magazine } from '../library/library.models.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import type { BorrowableId, SearchCriteria } from '../library/library.types.js';
 import type {
   CreateBorrowableDto,
   UpdateBorrowableDto,
 } from '../library.dto.js';
+
+export interface PaginatedBorrowablesQuery {
+  page?: number;
+  limit?: number;
+  type?: 'BOOK' | 'MAGAZINE' | 'DVD' | 'book' | 'magazine' | 'dvd';
+  id?: number | string;
+  title?: string;
+  author?: string;
+  release?: number | string;
+  sortBy?: string;
+  order?: string;
+}
+
+interface BookFieldsInput {
+  author?: unknown;
+  pages?: unknown;
+  yearOfPublication?: unknown;
+  release?: unknown;
+}
+
+interface DvdFieldsInput {
+  minutes?: unknown;
+}
+
+interface MagazineFieldsInput {
+  pages?: unknown;
+}
+
 function requireNonNegativeInteger(
   value: unknown,
   fallback: number,
@@ -37,60 +65,136 @@ function requireNonNegativeInteger(
 
   return value;
 }
-@Injectable()
-export class BorrowablesService {
-  private readonly items = new Map<BorrowableId, Borrowable>();
 
-  addItem(item: Borrowable): Borrowable {
-    this.items.set(item.id, item);
-    return item;
+function mapTypeToPrisma(rawType: unknown): 'BOOK' | 'DVD' | 'MAGAZINE' {
+  if (typeof rawType !== 'string') {
+    throw new BadRequestException('Please choose book dvd or magazine');
   }
 
-  create(dto: CreateBorrowableDto): Borrowable {
-    let item: Borrowable;
+  const normalized = rawType.trim().toUpperCase();
+  if (
+    normalized === 'BOOK' ||
+    normalized === 'DVD' ||
+    normalized === 'MAGAZINE'
+  ) {
+    return normalized;
+  }
 
+  throw new BadRequestException('Please choose book dvd or magazine');
+}
+
+@Injectable()
+export class BorrowablesService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async create(dto: CreateBorrowableDto) {
     if (typeof dto.title !== 'string' || dto.title.trim().length === 0) {
       throw new BadRequestException('Please provide a title');
     }
 
-    if (dto.type === 'book') {
-      if (typeof dto.author !== 'string' || dto.author.trim().length === 0) {
+    const prismaType = mapTypeToPrisma(dto.type);
+    const totalCopies = requireNonNegativeInteger(
+      dto.totalCopies,
+      1,
+      'totalCopies',
+    );
+    const title = dto.title.trim();
+
+    if (prismaType === 'BOOK') {
+      const bookDto = dto as BookFieldsInput;
+
+      if (
+        typeof bookDto.author !== 'string' ||
+        bookDto.author.trim().length === 0
+      ) {
         throw new BadRequestException('Please provide an author');
       }
 
-      item = new Book(
-        dto.title,
-        requireNonNegativeInteger(dto.totalCopies, 1, 'totalCopies'),
-        requireNonNegativeInteger(dto.pages, 100, 'pages'),
-        dto.author,
-        dto.yearOfPublication ?? new Date().getFullYear(),
-        dto.release !== undefined
-          ? requireNonNegativeInteger(dto.release, 0, 'release')
-          : undefined,
-      );
-    } else if (dto.type === 'dvd') {
-      item = new DVD(
-        dto.title,
-        requireNonNegativeInteger(dto.totalCopies, 1, 'totalCopies'),
-        requireNonNegativeInteger(dto.minutes, 90, 'minutes'),
-      );
-    } else if (dto.type === 'magazine') {
-      item = new Magazine(
-        dto.title,
-        requireNonNegativeInteger(dto.totalCopies, 1, 'totalCopies'),
-        requireNonNegativeInteger(dto.pages, 50, 'pages'),
-      );
-    } else {
-      throw new BadRequestException('Please choose book dvd or magazine');
+      const author = bookDto.author.trim();
+      const pages = requireNonNegativeInteger(bookDto.pages, 100, 'pages');
+      const yearOfPublication =
+        bookDto.yearOfPublication !== undefined
+          ? requireNonNegativeInteger(
+              bookDto.yearOfPublication,
+              new Date().getFullYear(),
+              'yearOfPublication',
+            )
+          : new Date().getFullYear();
+      const release =
+        bookDto.release !== undefined
+          ? requireNonNegativeInteger(bookDto.release, 0, 'release')
+          : 0;
+
+      return this.prisma.borrowable.create({
+        data: {
+          title,
+          type: 'BOOK',
+          totalCopies,
+          copiesNumber: totalCopies,
+          book: {
+            create: {
+              author,
+              pages,
+              yearOfPublication,
+              release,
+            },
+          },
+        },
+        include: { book: true },
+      });
     }
 
-    this.items.set(item.id, item);
-    return item;
+    if (prismaType === 'DVD') {
+      const dvdDto = dto as DvdFieldsInput;
+      const minutes = requireNonNegativeInteger(dvdDto.minutes, 90, 'minutes');
+
+      return this.prisma.borrowable.create({
+        data: {
+          title,
+          type: 'DVD',
+          totalCopies,
+          copiesNumber: totalCopies,
+          dvd: {
+            create: {
+              minutes,
+            },
+          },
+        },
+        include: { dvd: true },
+      });
+    }
+
+    const magazineDto = dto as MagazineFieldsInput;
+    const pages = requireNonNegativeInteger(magazineDto.pages, 50, 'pages');
+
+    return this.prisma.borrowable.create({
+      data: {
+        title,
+        type: 'MAGAZINE',
+        totalCopies,
+        copiesNumber: totalCopies,
+        magazine: {
+          create: {
+            pages,
+          },
+        },
+      },
+      include: { magazine: true },
+    });
   }
-  replace(id: BorrowableId, dto: CreateBorrowableDto): Borrowable {
-    const existing = this.findById(id);
-    const borrowedCount = existing.getTotalCopies - existing.getAvailableCopies;
-    if (borrowedCount > 0) {
+
+  async replace(id: BorrowableId, dto: CreateBorrowableDto) {
+    const numericId = Number(id);
+    const existing = await this.findById(numericId);
+
+    const activeLoansCount = await this.prisma.loanRecord.count({
+      where: {
+        borrowableId: numericId,
+        returnedAt: null,
+      },
+    });
+
+    if (activeLoansCount > 0 || existing.copiesNumber < existing.totalCopies) {
       throw new BadRequestException(
         'Cannot replace an item while copies are currently borrowed',
       );
@@ -100,123 +204,179 @@ export class BorrowablesService {
       throw new BadRequestException('Please provide a title');
     }
 
-    if (dto.type === 'book') {
-      if (typeof dto.author !== 'string' || dto.author.trim().length === 0) {
+    const prismaType = mapTypeToPrisma(dto.type);
+    const totalCopies = requireNonNegativeInteger(
+      dto.totalCopies,
+      1,
+      'totalCopies',
+    );
+    const title = dto.title.trim();
+
+    if (prismaType === 'BOOK') {
+      const bookDto = dto as BookFieldsInput;
+
+      if (
+        typeof bookDto.author !== 'string' ||
+        bookDto.author.trim().length === 0
+      ) {
         throw new BadRequestException('Please provide an author');
       }
 
-      const replacement = new Book(
-        dto.title,
-        requireNonNegativeInteger(dto.totalCopies, 1, 'totalCopies'),
-        requireNonNegativeInteger(dto.pages, 100, 'pages'),
-        dto.author,
-        dto.yearOfPublication ?? new Date().getFullYear(),
-        dto.release !== undefined
-          ? requireNonNegativeInteger(dto.release, 0, 'release')
-          : undefined,
-      );
+      const author = bookDto.author.trim();
+      const pages = requireNonNegativeInteger(bookDto.pages, 100, 'pages');
+      const yearOfPublication =
+        bookDto.yearOfPublication !== undefined
+          ? requireNonNegativeInteger(
+              bookDto.yearOfPublication,
+              new Date().getFullYear(),
+              'yearOfPublication',
+            )
+          : new Date().getFullYear();
+      const release =
+        bookDto.release !== undefined
+          ? requireNonNegativeInteger(bookDto.release, 0, 'release')
+          : 0;
 
-      Object.defineProperty(replacement, 'id', {
-        value: existing.id,
-        enumerable: true,
-        configurable: false,
-        writable: false,
+      return this.prisma.$transaction(async (tx) => {
+        await tx.book.deleteMany({ where: { borrowableId: numericId } });
+        await tx.dVD.deleteMany({ where: { borrowableId: numericId } });
+        await tx.magazine.deleteMany({ where: { borrowableId: numericId } });
+
+        return tx.borrowable.update({
+          where: { id: numericId },
+          data: {
+            title,
+            type: 'BOOK',
+            totalCopies,
+            copiesNumber: totalCopies,
+            book: {
+              create: {
+                author,
+                pages,
+                yearOfPublication,
+                release,
+              },
+            },
+          },
+          include: { book: true },
+        });
       });
-
-      this.items.set(existing.id, replacement);
-      return replacement;
     }
 
-    if (dto.type === 'dvd') {
-      const replacement = new DVD(
-        dto.title,
-        requireNonNegativeInteger(dto.totalCopies, 1, 'totalCopies'),
-        requireNonNegativeInteger(dto.minutes, 90, 'minutes'),
-      );
+    if (prismaType === 'DVD') {
+      const dvdDto = dto as DvdFieldsInput;
+      const minutes = requireNonNegativeInteger(dvdDto.minutes, 90, 'minutes');
 
-      Object.defineProperty(replacement, 'id', {
-        value: existing.id,
-        enumerable: true,
-        configurable: false,
-        writable: false,
+      return this.prisma.$transaction(async (tx) => {
+        await tx.book.deleteMany({ where: { borrowableId: numericId } });
+        await tx.dVD.deleteMany({ where: { borrowableId: numericId } });
+        await tx.magazine.deleteMany({ where: { borrowableId: numericId } });
+
+        return tx.borrowable.update({
+          where: { id: numericId },
+          data: {
+            title,
+            type: 'DVD',
+            totalCopies,
+            copiesNumber: totalCopies,
+            dvd: {
+              create: {
+                minutes,
+              },
+            },
+          },
+          include: { dvd: true },
+        });
       });
-
-      this.items.set(existing.id, replacement);
-      return replacement;
     }
 
-    if (dto.type !== 'magazine') {
-      throw new BadRequestException('Please choose book dvd or magazine');
-    }
+    const magazineDto = dto as MagazineFieldsInput;
+    const pages = requireNonNegativeInteger(magazineDto.pages, 50, 'pages');
 
-    const replacement = new Magazine(
-      dto.title,
-      requireNonNegativeInteger(dto.totalCopies, 1, 'totalCopies'),
-      requireNonNegativeInteger(dto.pages, 50, 'pages'),
-    );
+    return this.prisma.$transaction(async (tx) => {
+      await tx.book.deleteMany({ where: { borrowableId: numericId } });
+      await tx.dVD.deleteMany({ where: { borrowableId: numericId } });
+      await tx.magazine.deleteMany({ where: { borrowableId: numericId } });
 
-    Object.defineProperty(replacement, 'id', {
-      value: existing.id,
-      enumerable: true,
-      configurable: false,
-      writable: false,
+      return tx.borrowable.update({
+        where: { id: numericId },
+        data: {
+          title,
+          type: 'MAGAZINE',
+          totalCopies,
+          copiesNumber: totalCopies,
+          magazine: {
+            create: {
+              pages,
+            },
+          },
+        },
+        include: { magazine: true },
+      });
     });
-
-    this.items.set(existing.id, replacement);
-    return replacement;
   }
-  update(id: BorrowableId, changes: UpdateBorrowableDto): Borrowable {
-    const item = this.findById(id);
 
-    if (changes.title !== undefined && typeof changes.title !== 'string') {
-      throw new BadRequestException('Please provide a title');
+  async update(id: BorrowableId, changes: UpdateBorrowableDto) {
+    const numericId = Number(id);
+    const item = await this.findById(numericId);
+    const patch = changes as BookFieldsInput &
+      DvdFieldsInput &
+      MagazineFieldsInput & {
+        title?: unknown;
+        totalCopies?: unknown;
+      };
+
+    let nextTitle: string | undefined;
+    if (patch.title !== undefined) {
+      if (typeof patch.title !== 'string' || patch.title.trim().length === 0) {
+        throw new BadRequestException('Please provide a title');
+      }
+      nextTitle = patch.title.trim();
     }
 
-    if (changes.title !== undefined && changes.title.trim().length === 0) {
-      throw new BadRequestException('Please provide a title');
-    }
+    let nextTotalCopies = item.totalCopies;
+    let nextCopiesNumber = item.copiesNumber;
 
-    const title = changes.title;
-    let totalCopies: number | undefined;
-
-    if (changes.totalCopies !== undefined) {
-      totalCopies = requireNonNegativeInteger(
-        changes.totalCopies,
-        item.getTotalCopies,
+    if (patch.totalCopies !== undefined) {
+      nextTotalCopies = requireNonNegativeInteger(
+        patch.totalCopies,
+        item.totalCopies,
         'totalCopies',
       );
-      const borrowedCount = item.getTotalCopies - item.getAvailableCopies;
-      if (totalCopies < borrowedCount) {
+      const borrowedCount = item.totalCopies - item.copiesNumber;
+      if (nextTotalCopies < borrowedCount) {
         throw new BadRequestException(
           'There are more copies borrowed than the number requested',
         );
       }
+      nextCopiesNumber = nextTotalCopies - borrowedCount;
     }
 
-    let author: string | undefined;
-    let pages: number | undefined;
-    let yearOfPublication: number | undefined;
-    let release: number | undefined;
-    let minutes: number | undefined;
-
-    if (item instanceof Book) {
-      if (changes.author !== undefined) {
-        if (typeof changes.author !== 'string') {
+    if (item.type === 'BOOK') {
+      let nextAuthor: string | undefined;
+      if (patch.author !== undefined) {
+        if (
+          typeof patch.author !== 'string' ||
+          patch.author.trim().length === 0
+        ) {
           throw new BadRequestException('Please provide an author');
         }
-        if (changes.author.trim().length === 0) {
-          throw new BadRequestException('Please provide an author');
-        }
-        author = changes.author;
+        nextAuthor = patch.author.trim();
       }
 
-      if (changes.pages !== undefined) {
-        pages = requireNonNegativeInteger(changes.pages, item.pages, 'pages');
-      }
+      const nextPages =
+        patch.pages !== undefined
+          ? requireNonNegativeInteger(
+              patch.pages,
+              item.book?.pages ?? 100,
+              'pages',
+            )
+          : undefined;
 
-      if (changes.yearOfPublication !== undefined) {
+      let nextYear: number | undefined;
+      if (patch.yearOfPublication !== undefined) {
         const year = requireNonNegativeInteger(
-          changes.yearOfPublication,
+          patch.yearOfPublication,
           new Date().getFullYear(),
           'yearOfPublication',
         );
@@ -225,100 +385,207 @@ export class BorrowablesService {
             'Please provide a valid publication year',
           );
         }
-        yearOfPublication = year;
+        nextYear = year;
       }
 
-      if (changes.release !== undefined) {
-        release = requireNonNegativeInteger(changes.release, 0, 'release');
-      }
-    }
+      const nextRelease =
+        patch.release !== undefined
+          ? requireNonNegativeInteger(patch.release, 0, 'release')
+          : undefined;
 
-    if (item instanceof DVD && changes.minutes !== undefined) {
-      minutes = requireNonNegativeInteger(
-        changes.minutes,
-        item.minutes,
-        'minutes',
-      );
-    }
-
-    if (item instanceof Magazine && changes.pages !== undefined) {
-      pages = requireNonNegativeInteger(changes.pages, item.pages, 'pages');
-    }
-
-    if (title !== undefined) item.title = title;
-    if (totalCopies !== undefined) item.setTotalCopies = totalCopies;
-
-    if (item instanceof Book) {
-      if (author !== undefined) item.author = author;
-      if (pages !== undefined) item.pages = pages;
-      if (yearOfPublication !== undefined) {
-        item.yearOfPublication = yearOfPublication;
-      }
-      if (release !== undefined) item.release = release;
-    }
-
-    if (item instanceof DVD && minutes !== undefined) {
-      item.minutes = minutes;
-    }
-
-    if (item instanceof Magazine && pages !== undefined) {
-      item.pages = pages;
-    }
-
-    return item;
-  }
-  findById(id: BorrowableId): Borrowable {
-    const item = this.items.get(id);
-    if (!item) {
-      throw new NotFoundException('We could not find that item');
-    }
-    return item;
-  }
-
-  findByCriteria(criteria: SearchCriteria): Borrowable[] {
-    let matches = Array.from(this.items.values());
-
-    if (criteria.id !== undefined) {
-      matches = matches.filter((item) => item.id === criteria.id);
-    }
-
-    if (criteria.type !== undefined) {
-      matches = matches.filter((item) => {
-        if (criteria.type === 'book') return item instanceof Book;
-        if (criteria.type === 'dvd') return item instanceof DVD;
-        return item instanceof Magazine;
+      return this.prisma.borrowable.update({
+        where: { id: numericId },
+        data: {
+          ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+          totalCopies: nextTotalCopies,
+          copiesNumber: nextCopiesNumber,
+          book: {
+            update: {
+              ...(nextAuthor !== undefined ? { author: nextAuthor } : {}),
+              ...(nextPages !== undefined ? { pages: nextPages } : {}),
+              ...(nextYear !== undefined ? { yearOfPublication: nextYear } : {}),
+              ...(nextRelease !== undefined ? { release: nextRelease } : {}),
+            },
+          },
+        },
+        include: { book: true },
       });
     }
 
-    if (criteria.title) {
-      const normalizedTitle = criteria.title.trim().toLowerCase();
-      matches = matches.filter(
-        (item) => item.title.trim().toLowerCase() === normalizedTitle,
-      );
+    if (item.type === 'DVD') {
+      const nextMinutes =
+        patch.minutes !== undefined
+          ? requireNonNegativeInteger(
+              patch.minutes,
+              item.dvd?.minutes ?? 90,
+              'minutes',
+            )
+          : undefined;
+
+      return this.prisma.borrowable.update({
+        where: { id: numericId },
+        data: {
+          ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+          totalCopies: nextTotalCopies,
+          copiesNumber: nextCopiesNumber,
+          dvd: {
+            update: {
+              ...(nextMinutes !== undefined ? { minutes: nextMinutes } : {}),
+            },
+          },
+        },
+        include: { dvd: true },
+      });
     }
 
-    if (criteria.author) {
-      const normalizedAuthor = criteria.author.trim().toLowerCase();
-      matches = matches.filter(
-        (item) =>
-          item instanceof Book &&
-          item.author.trim().toLowerCase() === normalizedAuthor,
-      );
-    }
+    const nextPages =
+      patch.pages !== undefined
+        ? requireNonNegativeInteger(
+            patch.pages,
+            item.magazine?.pages ?? 50,
+            'pages',
+          )
+        : undefined;
 
-    if (criteria.release !== undefined) {
-      matches = matches.filter(
-        (item) =>
-          item instanceof Book && item.release === Number(criteria.release),
-      );
-    }
-
-    return matches;
+    return this.prisma.borrowable.update({
+      where: { id: numericId },
+      data: {
+        ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+        totalCopies: nextTotalCopies,
+        copiesNumber: nextCopiesNumber,
+        magazine: {
+          update: {
+            ...(nextPages !== undefined ? { pages: nextPages } : {}),
+          },
+        },
+      },
+      include: { magazine: true },
+    });
   }
 
-  findBorrowableOrThrow(
+  async findById(id: BorrowableId) {
+    const numericId = Number(id);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      throw new NotFoundException('We could not find that item');
+    }
+
+    const item = await this.prisma.borrowable.findUnique({
+      where: { id: numericId },
+      include: {
+        book: true,
+        dvd: true,
+        magazine: true,
+      },
+    });
+
+    if (!item) {
+      throw new NotFoundException('We could not find that item');
+    }
+
+    return item;
+  }
+
+  async findPaginated(query: PaginatedBorrowablesQuery) {
+    const rawPage =
+      query.page !== undefined && !Number.isNaN(Number(query.page))
+        ? Number(query.page)
+        : 1;
+    const rawLimit =
+      query.limit !== undefined && !Number.isNaN(Number(query.limit))
+        ? Number(query.limit)
+        : 10;
+
+    const page = Math.max(1, Math.floor(rawPage));
+    const limit = Math.min(50, Math.max(1, Math.floor(rawLimit)));
+    const skip = (page - 1) * limit;
+
+    const normalizedType =
+      query.type !== undefined ? mapTypeToPrisma(query.type) : undefined;
+
+    const numericId = query.id !== undefined ? Number(query.id) : undefined;
+    const numericRelease =
+      query.release !== undefined ? Number(query.release) : undefined;
+
+    const where = {
+      ...(numericId !== undefined && Number.isInteger(numericId)
+        ? { id: numericId }
+        : {}),
+      ...(normalizedType !== undefined ? { type: normalizedType } : {}),
+      ...(query.title
+        ? {
+            title: {
+              equals: query.title.trim(),
+              mode: 'insensitive' as const,
+            },
+          }
+        : {}),
+      ...(query.author ||
+      (numericRelease !== undefined && !Number.isNaN(numericRelease))
+        ? {
+            book: {
+              ...(query.author
+                ? {
+                    author: {
+                      equals: query.author.trim(),
+                      mode: 'insensitive' as const,
+                    },
+                  }
+                : {}),
+              ...(numericRelease !== undefined && !Number.isNaN(numericRelease)
+                ? { release: numericRelease }
+                : {}),
+            },
+          }
+        : {}),
+    };
+
+    const allowedFields = ['id', 'title', 'totalCopies', 'copiesNumber'];
+    const sortField = allowedFields.includes(query.sortBy ?? '')
+      ? query.sortBy!
+      : 'id';
+    const sortDirection =
+      query.order?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+
+    const [items, total] = await Promise.all([
+      this.prisma.borrowable.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { [sortField]: sortDirection },
+        include: {
+          book: true,
+          magazine: true,
+          dvd: true,
+        },
+      }),
+      this.prisma.borrowable.count({ where }),
+    ]);
+
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPrevPage: page > 1,
+      },
+    };
+  }
+
+  async findByCriteria(criteria: SearchCriteria) {
+    const { items } = await this.findPaginated(
+      criteria as PaginatedBorrowablesQuery,
+    );
+    return items;
+  }
+
+  async findBorrowableOrThrow(
     target: BorrowableId | string | SearchCriteria,
-  ): Borrowable {
+  ) {
     if (typeof target === 'number') {
       return this.findById(target);
     }
@@ -330,7 +597,7 @@ export class BorrowablesService {
       throw new BadRequestException('Please provide a title');
     }
 
-    const matches = this.findByCriteria(criteria);
+    const matches = await this.findByCriteria(criteria);
 
     if (matches.length === 0) {
       throw new NotFoundException('No item matches that title');
@@ -345,14 +612,61 @@ export class BorrowablesService {
     return matches[0];
   }
 
- remove(id: BorrowableId): void {
-    const item = this.findById(id);
-    const borrowedCount = item.getTotalCopies - item.getAvailableCopies;
-    if (borrowedCount > 0) {
+  async remove(id: BorrowableId): Promise<void> {
+    const numericId = Number(id);
+    const item = await this.findById(numericId);
+
+    const activeLoansCount = await this.prisma.loanRecord.count({
+      where: {
+        borrowableId: numericId,
+        returnedAt: null,
+      },
+    });
+
+    if (activeLoansCount > 0 || item.copiesNumber < item.totalCopies) {
       throw new BadRequestException(
         'Cannot delete an item while copies are currently borrowed',
       );
     }
-    this.items.delete(id);
+
+    await this.prisma.borrowable.delete({
+      where: { id: numericId },
+    });
+  }
+   findSummaryList() {
+    return this.prisma.borrowable.findMany({
+      orderBy: { title: 'asc' },
+      select: {
+        id: true,
+        title: true,
+        type: true,
+        copiesNumber: true,
+      },
+    });
+  }
+  getBorrowableTotals() {
+    return this.prisma.borrowable.aggregate({
+      _count: { _all: true },
+      _sum: {
+        totalCopies: true,
+        copiesNumber: true,
+      },
+      _max: {
+        copiesNumber: true,
+      },
+    });
+  }
+
+  groupBorrowablesByType() {
+    return this.prisma.borrowable.groupBy({
+      by: ['type'],
+      _count: { _all: true },
+      _sum: {
+        copiesNumber: true,
+      },
+      orderBy: {
+        type: 'asc',
+      },
+    });
   }
 }

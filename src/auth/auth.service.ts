@@ -1,25 +1,24 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import {
-  createHash,
-  randomBytes,
-  randomUUID,
-  scrypt as scryptCallback,
-  timingSafeEqual,
-} from 'node:crypto';
-import type { User } from '../library/library.models.js';
+  BadRequestException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { createHash, randomUUID } from 'node:crypto';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { UsersService } from '../users/users.service.js';
 import type { RegisterDto } from '../library.dto.js';
+import { hashPassword, verifyPassword } from './password-hash.js';
 
 const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
-const PASSWORD_HASH_BYTES = 64;
 
 type TokenPair = {
   accessToken: string;
   refreshToken: string;
   tokenType: 'Bearer';
   expiresIn: number;
+  passwordChangeRequired: boolean;
 };
 
 type RefreshPayload = {
@@ -28,57 +27,11 @@ type RefreshPayload = {
   tokenUse?: string;
 };
 
-type StoredRefreshSession = {
-  userId: number;
-  expiresAt: number;
+type AuthenticatedTokenUser = {
+  id: number;
+  role: string;
+  passwordChangeRequired: boolean;
 };
-
-function scrypt(
-  password: string,
-  salt: Buffer,
-  keyLength: number,
-): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    scryptCallback(password, salt, keyLength, (error, derivedKey) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve(derivedKey);
-    });
-  });
-}
-
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16);
-  const hash = await scrypt(password, salt, PASSWORD_HASH_BYTES);
-  return `scrypt$${salt.toString('base64url')}$${hash.toString('base64url')}`;
-}
-
-async function verifyPassword(
-  password: string,
-  encodedHash: string,
-): Promise<boolean> {
-  const [algorithm, encodedSalt, encodedExpectedHash, extra] =
-    encodedHash.split('$');
-  if (
-    algorithm !== 'scrypt' ||
-    !encodedSalt ||
-    !encodedExpectedHash ||
-    extra !== undefined
-  ) {
-    return false;
-  }
-
-  const salt = Buffer.from(encodedSalt, 'base64url');
-  const expectedHash = Buffer.from(encodedExpectedHash, 'base64url');
-  if (salt.length !== 16 || expectedHash.length !== PASSWORD_HASH_BYTES) {
-    return false;
-  }
-
-  const actualHash = await scrypt(password, salt, PASSWORD_HASH_BYTES);
-  return timingSafeEqual(actualHash, expectedHash);
-}
 
 function tokenDigest(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -88,11 +41,11 @@ function tokenDigest(token: string): string {
 export class AuthService {
   private readonly accessTokenSecret: string;
   private readonly refreshTokenSecret: string;
-  private readonly refreshSessions = new Map<string, StoredRefreshSession>();
 
   constructor(
     private readonly jwtService: JwtService,
     private readonly usersService: UsersService,
+    private readonly prisma: PrismaService,
   ) {
     this.accessTokenSecret =
       process.env.JWT_ACCESS_SECRET ?? process.env.JWT_SECRET ?? '';
@@ -116,7 +69,7 @@ export class AuthService {
 
   async register(userData: RegisterDto): Promise<TokenPair> {
     const passwordHash = await hashPassword(userData.password);
-    const user = this.usersService.createAuthenticatedUser(
+    const user = await this.usersService.createAuthenticatedUser(
       userData.name,
       userData.email,
       passwordHash,
@@ -125,7 +78,7 @@ export class AuthService {
   }
 
   async login(email: string, password: string): Promise<TokenPair> {
-    const credentials = this.usersService.findCredentialsByEmail(email);
+    const credentials = await this.usersService.findCredentialsByEmail(email);
     if (
       !credentials ||
       !(await verifyPassword(password, credentials.passwordHash))
@@ -136,7 +89,48 @@ export class AuthService {
     return this.issueTokenPair(credentials.user);
   }
 
-  refresh(refreshToken: string): TokenPair {
+  async changePassword(
+    userId: number,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<TokenPair> {
+    const credentials = await this.usersService.findCredentialsById(userId);
+    if (
+      !credentials ||
+      !(await verifyPassword(currentPassword, credentials.passwordHash))
+    ) {
+      throw new UnauthorizedException('Invalid current password');
+    }
+    if (newPassword === currentPassword) {
+      throw new BadRequestException('New password must be different');
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    const user = await this.prisma.$transaction(async (tx) => {
+      const updatedUser = await tx.user.update({
+        where: { id: userId },
+        data: {
+          passwordHash,
+          passwordChangeRequired: false,
+        },
+        select: {
+          id: true,
+          role: true,
+          passwordChangeRequired: true,
+        },
+      });
+
+      await tx.refreshToken.deleteMany({
+        where: { userId },
+      });
+
+      return updatedUser;
+    });
+
+    return this.issueTokenPair(user);
+  }
+
+  async refresh(refreshToken: string): Promise<TokenPair> {
     let payload: RefreshPayload;
     try {
       payload = this.jwtService.verify<RefreshPayload>(refreshToken, {
@@ -159,39 +153,58 @@ export class AuthService {
     }
 
     const oldDigest = tokenDigest(refreshToken);
-    const session = this.refreshSessions.get(oldDigest);
+    const session = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash: oldDigest },
+    });
+
     if (
       !session ||
-      session.expiresAt <= Date.now() ||
+      session.expiresAt.getTime() <= Date.now() ||
       session.userId !== userId
     ) {
-      this.refreshSessions.delete(oldDigest);
+      if (session) {
+        await this.prisma.refreshToken.deleteMany({
+          where: { tokenHash: oldDigest },
+        });
+      }
       throw new UnauthorizedException('Refresh token is no longer active');
     }
 
-    const user = this.usersService.findAuthenticatedUserById(userId);
+    const user = await this.usersService.findAuthenticatedUserById(userId);
     if (!user) {
-      this.refreshSessions.delete(oldDigest);
+      await this.prisma.refreshToken.deleteMany({
+        where: { tokenHash: oldDigest },
+      });
       throw new UnauthorizedException('Refresh token is no longer active');
     }
 
-    this.refreshSessions.delete(oldDigest);
+    await this.prisma.refreshToken.deleteMany({
+      where: { tokenHash: oldDigest },
+    });
     return this.issueTokenPair(user);
   }
 
-  logout(refreshToken: string): void {
-    this.refreshSessions.delete(tokenDigest(refreshToken));
+  async logout(refreshToken: string): Promise<void> {
+    const digest = tokenDigest(refreshToken);
+    await this.prisma.refreshToken.deleteMany({
+      where: { tokenHash: digest },
+    });
   }
 
-  private issueTokenPair(user: User): TokenPair {
-    const now = Date.now();
-    for (const [digest, session] of this.refreshSessions) {
-      if (session.expiresAt <= now) this.refreshSessions.delete(digest);
-    }
+  private async issueTokenPair(user: AuthenticatedTokenUser): Promise<TokenPair> {
+    const now = new Date();
+    await this.prisma.refreshToken.deleteMany({
+      where: { expiresAt: { lte: now } },
+    });
 
     const subject = String(user.id);
     const accessToken = this.jwtService.sign(
-      { sub: subject, role: user.role, tokenUse: 'access' },
+      {
+        sub: subject,
+        role: user.role,
+        tokenUse: 'access',
+        passwordChangeRequired: user.passwordChangeRequired,
+      },
       {
         secret: this.accessTokenSecret,
         expiresIn: ACCESS_TOKEN_TTL_SECONDS,
@@ -208,9 +221,12 @@ export class AuthService {
       },
     );
 
-    this.refreshSessions.set(tokenDigest(refreshToken), {
-      userId: user.id,
-      expiresAt: Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000,
+    await this.prisma.refreshToken.create({
+      data: {
+        tokenHash: tokenDigest(refreshToken),
+        userId: user.id,
+        expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
+      },
     });
 
     return {
@@ -218,6 +234,7 @@ export class AuthService {
       refreshToken,
       tokenType: 'Bearer',
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+      passwordChangeRequired: user.passwordChangeRequired,
     };
   }
 }

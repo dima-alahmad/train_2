@@ -15,27 +15,52 @@ import { DEFAULT_LOAN_DAYS, LOAN_DAYS } from '../library/library.types.js';
 import type {
   LoanPolicy,
   LoanRecord,
- BorrowableId,
+  BorrowableId,
   SearchCriteria,
   UserId,
 } from '../library/library.types.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 
 @Injectable()
 export class LoansService {
-  private readonly loans: LoanRecord[] = [];
-
   private readonly loanDays: LoanPolicy;
 
   constructor(
     private readonly borrowablesService: BorrowablesService,
     private readonly usersService: UsersService,
+    private readonly prisma: PrismaService,
     @Optional() @Inject(LOAN_DAYS) loanDays?: number,
   ) {
     this.loanDays = loanDays ?? DEFAULT_LOAN_DAYS;
   }
 
-  get activeLoans(): readonly LoanRecord[] {
-    return this.loans;
+  async getActiveLoansFromDb() {
+    return this.prisma.loanRecord.findMany({
+      where: {
+        returnedAt: null,
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+        borrowable: {
+          select: {
+            id: true,
+            title: true,
+            type: true,
+            copiesNumber: true,
+          },
+        },
+      },
+      orderBy: {
+        borrowedAt: 'desc',
+      },
+    });
   }
 
   async borrowAsync(
@@ -44,22 +69,42 @@ export class LoansService {
   ): Promise<LoanRecord> {
     try {
       console.log('[library] borrowAsync');
-      const user = this.usersService.findById(userId);
-      const item = this.borrowablesService.findBorrowableOrThrow(borrowableOrQuery);
+      const numericUserId = Number(userId);
+      await this.usersService.findById(userId);
+      const item =
+        await this.borrowablesService.findBorrowableOrThrow(borrowableOrQuery);
+      const numericBorrowableId = Number(item.id);
 
-      if (user.hasLoan(item.id)) {
-        throw new BadRequestException(
-          'User already borrowed a copy of this item',
-          { errorCode: 'ALREADY_BORROWED' },
-        );
-      }
-
-      item.borrow();
       const dueDate = new Date();
       dueDate.setDate(dueDate.getDate() + this.loanDays);
+
+      await this.prisma.$transaction(async (tx) => {
+        const updatedBorrowable = await tx.borrowable.updateMany({
+          where: {
+            id: numericBorrowableId,
+            copiesNumber: { gt: 0 },
+          },
+          data: {
+            copiesNumber: { decrement: 1 },
+          },
+        });
+
+        if (updatedBorrowable.count === 0) {
+          throw new BadRequestException('No available copies for this item', {
+            errorCode: 'NO_COPIES_AVAILABLE',
+          });
+        }
+
+        await tx.loanRecord.create({
+          data: {
+            userId: numericUserId,
+            borrowableId: numericBorrowableId,
+            dueDate,
+          },
+        });
+      });
+
       const loan: LoanRecord = [item.id, userId, dueDate];
-      user.addLoan(item.id);
-      this.loans.push(loan);
       await Promise.resolve();
       return loan;
     } catch (error: unknown) {
@@ -68,6 +113,15 @@ export class LoansService {
         error instanceof BadRequestException
       ) {
         throw error;
+      }
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new BadRequestException(
+          'User already borrowed a copy of this item',
+          { errorCode: 'ALREADY_BORROWED' },
+        );
       }
       throw new BadRequestException(`Borrow failed: ${errorMessage(error)}`, {
         errorCode: 'BORROW_FAILED',
@@ -81,22 +135,34 @@ export class LoansService {
   ): Promise<void> {
     try {
       console.log('[library] returnAsync');
-      const user = this.usersService.findById(userId);
-      const item = this.borrowablesService.findBorrowableOrThrow(borrowableOrQuery);
+      const numericUserId = Number(userId);
+      await this.usersService.findById(userId);
+      const item =
+        await this.borrowablesService.findBorrowableOrThrow(borrowableOrQuery);
+      const numericBorrowableId = Number(item.id);
 
-      if (!user.hasLoan(item.id)) {
-        throw new BadRequestException('This user does not have this item', {
-          errorCode: 'LOAN_NOT_FOUND',
+      await this.prisma.$transaction(async (tx) => {
+        const returnedLoan = await tx.loanRecord.updateMany({
+          where: {
+            userId: numericUserId,
+            borrowableId: numericBorrowableId,
+            returnedAt: null,
+          },
+          data: { returnedAt: new Date() },
         });
-      }
 
-      item.returnItem();
-      user.removeLoan(item.id);
-      const index = this.loans.findIndex(
-  ([loanBorrowableId, loanUserId]) =>
-    loanBorrowableId === item.id && loanUserId === userId,
-);
-      if (index >= 0) this.loans.splice(index, 1);
+        if (returnedLoan.count !== 1) {
+          throw new BadRequestException('This user does not have this item', {
+            errorCode: 'LOAN_NOT_FOUND',
+          });
+        }
+
+        await tx.borrowable.update({
+          where: { id: numericBorrowableId },
+          data: { copiesNumber: { increment: 1 } },
+        });
+      });
+
       await Promise.resolve();
     } catch (error: unknown) {
       if (
@@ -109,5 +175,25 @@ export class LoansService {
         errorCode: 'RETURN_FAILED',
       });
     }
+  }
+
+  async countActiveLoansByUser(userId: number) {
+    return this.prisma.loanRecord.count({
+      where: {
+        userId,
+        returnedAt: null,
+      },
+    });
+  }
+  getUserActiveLoans(userId: number) {
+    return this.prisma.loanRecord.findMany({
+      where: {
+        userId,
+        returnedAt: null,
+      },
+      include: {
+        borrowable: true,
+      },
+    });
   }
 }

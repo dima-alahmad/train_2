@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { Allow, IsDefined, IsInt, IsOptional, Min } from 'class-validator';
+import { IsDefined, IsInt, Min } from 'class-validator';
 import type { BorrowableId, SearchCriteria } from './library/library.types.js';
 import {
   IsEmail,
@@ -31,6 +31,16 @@ export class RegisterDto extends CreateUserDto {
   @IsString({ message: 'Password must be a string' })
   @MinLength(12, { message: 'Password must be at least 12 characters long' })
   password!: string;
+}
+
+export class ChangePasswordDto {
+  @IsString({ message: 'Current password must be a string' })
+  @MinLength(1, { message: 'Current password is required' })
+  currentPassword!: string;
+
+  @IsString({ message: 'New password must be a string' })
+  @MinLength(12, { message: 'Password must be at least 12 characters long' })
+  newPassword!: string;
 }
 
 export class LoginDto {
@@ -112,8 +122,4 @@ export class ReturnLoanDto {
   @IsInt({ message: 'userId must be a number' })
   @Min(1)
   userId!: number;
-
-  @IsOptional()
-  @Allow()
-  query?: string | SearchCriteria;
 }

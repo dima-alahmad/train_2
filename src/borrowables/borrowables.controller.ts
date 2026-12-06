@@ -13,7 +13,6 @@ import {
 } from '@nestjs/common';
 
 import {
-  SearchBorrowableQueryDto,
   type CreateBorrowableDto,
   type UpdateBorrowableDto,
 } from '../library.dto.js';
@@ -30,8 +29,45 @@ export class BorrowablesController {
 
   @Get()
   @Public()
-  findByCriteria(@Query() criteria: SearchBorrowableQueryDto) {
-    return this.borrowablesService.findByCriteria(criteria);
+  findAll(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('type') type?: 'BOOK' | 'MAGAZINE' | 'DVD',
+    @Query('id') id?: string,
+    @Query('title') title?: string,
+    @Query('author') author?: string,
+    @Query('release') release?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('order') order?: string,
+  ) {
+    return this.borrowablesService.findPaginated({
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+      type,
+      id,
+      title,
+      author,
+      release,
+      sortBy,
+      order,
+    });
+  }
+ @Get('summary')
+  @Public()
+  getSummaryList() {
+    return this.borrowablesService.findSummaryList();
+  }
+
+ @Get('totals')
+  @Roles(['admin'])
+  getTotals() {
+    return this.borrowablesService.getBorrowableTotals();
+  }
+
+  @Get('group-by-type')
+  @Roles(['admin'])
+  groupByType() {
+    return this.borrowablesService.groupBorrowablesByType();
   }
 
   @Get(':id')
@@ -87,7 +123,8 @@ export class BorrowablesController {
   @Delete(':id')
   @Roles(['admin'])
   @HttpCode(HttpStatus.NO_CONTENT)
-  remove(@Param('id', DbIntPipe) id: number) {
-    this.borrowablesService.remove(id);
+  async remove(@Param('id', DbIntPipe) id: number): Promise<void> {
+    await this.borrowablesService.remove(id);
   }
+
 }
