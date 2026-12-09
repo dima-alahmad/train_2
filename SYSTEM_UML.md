@@ -257,7 +257,7 @@ sequenceDiagram
     Roles->>Controller: الدور admin أو member
     Controller->>Helpers: assertUserAccess(userId, role, actorId)
     Helpers-->>Controller: يسمح للـadmin أو لمالك الحساب
-    Controller->>Loans: returnAsync(userId, query أو id)
+    Controller->>Loans: returnAsync(userId, borrowableId)
     Loans->>Users: findById(userId)
     Loans->>Items: findBorrowableOrThrow(target)
     Loans->>User: hasLoan(itemId)

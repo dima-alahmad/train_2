@@ -19,7 +19,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       appSecret: process.env.OBSERVE_APP_SECRET ?? 'YOUR_APP_SECRET',
       serviceId: 'nes-p01',
     }),
-    LibraryModule.forRoot(21),
+    LibraryModule.forRoot(14),
   ],
   controllers: [AppController],
   providers: [AppService],

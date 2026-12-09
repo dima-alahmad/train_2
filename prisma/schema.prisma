@@ -30,6 +30,8 @@ model User {
   passwordHash           String
   passwordChangeRequired Boolean        @default(false)
   role                   UserRole       @default(member)
+  isDeleted              Boolean        @default(false)
+  deletedAt              DateTime?
   loans                  LoanRecord[]
   refreshTokens          RefreshToken[]
   createdAt              DateTime       @default(now())
@@ -53,14 +55,17 @@ model Borrowable {
   type         BorrowableType
   totalCopies  Int
   copiesNumber Int
+  isDeleted    Boolean        @default(false)
+  deletedAt    DateTime?
   book         Book?
   magazine     Magazine?
   dvd          DVD?
   loans        LoanRecord[]
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
-}
 
+  @@index([isDeleted])
+}
 model Book {
   id                Int        @id @default(autoincrement())
   borrowableId      Int        @unique
@@ -90,7 +95,7 @@ model LoanRecord {
   userId       Int
   borrowableId Int
   user         User       @relation(fields: [userId], references: [id], onDelete: Restrict)
-  borrowable   Borrowable @relation(fields: [borrowableId], references: [id], onDelete: Cascade)
+  borrowable   Borrowable @relation(fields: [borrowableId], references: [id], onDelete: Restrict)
   borrowedAt   DateTime   @default(now())
   dueDate      DateTime
   returnedAt   DateTime?

@@ -75,10 +75,11 @@ export class UsersService {
         role: true,
         passwordHash: true,
         passwordChangeRequired: true,
+        isDeleted: true,
       },
     });
 
-    if (!user || !user.passwordHash) {
+   if (!user || user.isDeleted || !user.passwordHash) {
       return undefined;
     }
 
@@ -109,10 +110,11 @@ export class UsersService {
         role: true,
         passwordHash: true,
         passwordChangeRequired: true,
+         isDeleted: true,
       },
     });
 
-    if (!user || !user.passwordHash) {
+    if (!user || user.isDeleted || !user.passwordHash) {
       return undefined;
     }
 
@@ -143,10 +145,11 @@ export class UsersService {
         role: true,
         passwordHash: true,
         passwordChangeRequired: true,
+        isDeleted: true,
       },
     });
 
-    if (!user || !user.passwordHash) {
+    if (!user || user.isDeleted || !user.passwordHash) {
       return undefined;
     }
 
@@ -161,42 +164,49 @@ export class UsersService {
 
   async findAll() {
     return this.prisma.user.findMany({
+      where: {
+        isDeleted: false,
+      },
       orderBy: { id: 'asc' },
       select: publicUserSelect,
     });
   }
 
-  async findById(id: UserId) {
-    const numericId = Number(id);
-    if (!Number.isInteger(numericId) || numericId <= 0) {
-      throw new NotFoundException('User not found');
-    }
-
-    const user = await this.prisma.user.findUnique({
-      where: { id: numericId },
-      select: publicUserSelect,
-    });
-
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    return user;
+ async findById(id: UserId) {
+  const numericId = Number(id);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    throw new NotFoundException('User not found');
   }
+
+  const user = await this.prisma.user.findUnique({
+    where: { id: numericId },
+    select: {
+      ...publicUserSelect,
+      isDeleted: true,
+    },
+  });
+
+  if (!user || user.isDeleted) {
+    throw new NotFoundException('User not found');
+  }
+
+  const { isDeleted: _isDeleted, ...publicUser } = user;
+  return publicUser;
+}
 
   async existsById(id: UserId): Promise<boolean> {
-    const numericId = Number(id);
-    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-      return false;
-    }
-
-    const user = await this.prisma.user.findUnique({
-      where: { id: numericId },
-      select: { id: true },
-    });
-
-    return user !== null;
+  const numericId = Number(id);
+  if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+    return false;
   }
+
+  const user = await this.prisma.user.findUnique({
+    where: { id: numericId },
+    select: { id: true, isDeleted: true },
+  });
+
+  return user !== null && !user.isDeleted;
+}
 
   async updateChanges(id: UserId, changes: UserChanges) {
     const numericId = Number(id);
@@ -230,68 +240,49 @@ export class UsersService {
       select: publicUserSelect,
     });
   }
-  async remove(id: UserId): Promise<void> {
-    const numericId = Number(id);
-    if (!Number.isInteger(numericId) || numericId <= 0) {
+ async remove(id: UserId): Promise<void> {
+  const numericId = Number(id);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    throw new NotFoundException('User not found');
+  }
+
+  await this.prisma.$transaction(async (tx) => {
+    const user = await tx.user.findUnique({
+      where: { id: numericId },
+      select: { id: true, isDeleted: true },
+    });
+
+    if (!user || user.isDeleted) {
       throw new NotFoundException('User not found');
     }
 
-    try {
-      await this.prisma.$transaction(async (tx) => {
-        const user = await tx.user.findUnique({
-          where: { id: numericId },
-          select: { id: true },
-        });
+    const activeLoansCount = await tx.loanRecord.count({
+      where: {
+        userId: numericId,
+        returnedAt: null,
+      },
+    });
 
-        if (!user) {
-          throw new NotFoundException('User not found');
-        }
-
-        const activeLoansCount = await tx.loanRecord.count({
-          where: {
-            userId: numericId,
-            returnedAt: null,
-          },
-        });
-
-        if (activeLoansCount > 0) {
-          throw new ConflictException('Cannot delete a user with active loans');
-        }
-
-        await tx.loanRecord.deleteMany({
-          where: {
-            userId: numericId,
-            returnedAt: { not: null },
-          },
-        });
-
-        await tx.user.delete({
-          where: { id: numericId },
-        });
-      });
-    } catch (error: unknown) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2003'
-      ) {
-        const activeLoansCount = await this.prisma.loanRecord.count({
-          where: {
-            userId: numericId,
-            returnedAt: null,
-          },
-        });
-
-        if (activeLoansCount > 0) {
-          throw new ConflictException('Cannot delete a user with active loans');
-        }
-      }
-
-      throw error;
+    if (activeLoansCount > 0) {
+      throw new ConflictException('Cannot delete a user with active loans');
     }
-  }
+
+    await tx.refreshToken.deleteMany({
+      where: { userId: numericId },
+    });
+
+    await tx.user.update({
+      where: { id: numericId },
+      data: {
+        isDeleted: true,
+        deletedAt: new Date(),
+      },
+    });
+  });
+}
   async findWithActiveLoans() {
     return this.prisma.user.findMany({
-      where: {
+      where: {isDeleted: false,
         loans: {
           some: {
             returnedAt: null,
@@ -308,6 +299,7 @@ export class UsersService {
         role: true,
         createdAt: true,
         updatedAt: true,
+        
         loans: {
           where: {
             returnedAt: null,

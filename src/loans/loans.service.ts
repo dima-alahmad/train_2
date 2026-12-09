@@ -2,14 +2,13 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 
 import { BorrowablesService } from '../borrowables/borrowable.service.js';
 import { UsersService } from '../users/users.service.js';
-
-import { errorMessage } from '../library/library.helpers.js';
 
 import { DEFAULT_LOAN_DAYS, LOAN_DAYS } from '../library/library.types.js';
 import type {
@@ -22,8 +21,118 @@ import type {
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
+function normalizeUserId(userId: unknown): number {
+  const numericUserId =
+    typeof userId === 'number'
+      ? userId
+      : typeof userId === 'string' && userId.trim() !== ''
+        ? Number(userId)
+        : NaN;
+
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new BadRequestException('Please provide a valid user ID');
+  }
+
+  return numericUserId;
+}
+
+function validateBorrowableTarget(
+  target: unknown,
+): BorrowableId | string | SearchCriteria {
+  if (target === null || target === undefined) {
+    throw new BadRequestException('Please provide a valid item or search query');
+  }
+
+  if (typeof target === 'number') {
+    if (!Number.isInteger(target) || target <= 0) {
+      throw new BadRequestException('Please provide a valid item ID');
+    }
+    return target;
+  }
+
+  if (typeof target === 'string') {
+    const trimmed = target.trim();
+    if (trimmed.length === 0) {
+      throw new BadRequestException('Please provide a valid item title');
+    }
+    return trimmed;
+  }
+
+  if (typeof target === 'object' && !Array.isArray(target)) {
+    const record = target as Record<string, unknown>;
+    const sanitized: SearchCriteria = {};
+
+    if (record.id !== undefined) {
+      const idNum =
+        typeof record.id === 'number'
+          ? record.id
+          : typeof record.id === 'string' && record.id.trim() !== ''
+            ? Number(record.id)
+            : NaN;
+      if (!Number.isInteger(idNum) || idNum <= 0) {
+        throw new BadRequestException('Please provide a valid item ID');
+      }
+      sanitized.id = idNum;
+    }
+
+    if (record.title !== undefined) {
+      if (typeof record.title !== 'string') {
+        throw new BadRequestException('Title must be a valid string');
+      }
+      const trimmedTitle = record.title.trim();
+      if (trimmedTitle.length > 0) {
+        sanitized.title = trimmedTitle;
+      }
+    }
+
+    if (record.author !== undefined) {
+      if (typeof record.author !== 'string') {
+        throw new BadRequestException('Author must be a valid string');
+      }
+      const trimmedAuthor = record.author.trim();
+      if (trimmedAuthor.length > 0) {
+        sanitized.author = trimmedAuthor;
+      }
+    }
+
+    if (record.release !== undefined) {
+      const releaseNum =
+        typeof record.release === 'number'
+          ? record.release
+          : typeof record.release === 'string' && record.release.trim() !== ''
+            ? Number(record.release)
+            : NaN;
+      if (!Number.isFinite(releaseNum) || !Number.isInteger(releaseNum) || releaseNum < 0) {
+        throw new BadRequestException('Release must be a valid number');
+      }
+      sanitized.release = releaseNum;
+    }
+
+    if (record.type !== undefined) {
+      if (typeof record.type !== 'string') {
+        throw new BadRequestException('Type must be a valid string');
+      }
+      const normalizedType = record.type.trim().toLowerCase();
+      if (
+        normalizedType === 'book' ||
+        normalizedType === 'dvd' ||
+        normalizedType === 'magazine'
+      ) {
+        sanitized.type = normalizedType;
+      } else {
+        throw new BadRequestException('Please choose book dvd or magazine');
+      }
+    }
+
+    return sanitized;
+  }
+
+  throw new BadRequestException('Please provide a valid item or search query');
+}
+
 @Injectable()
 export class LoansService {
+  private readonly logger = new Logger(LoansService.name);
   private readonly loanDays: LoanPolicy;
 
   constructor(
@@ -63,16 +172,17 @@ export class LoansService {
     });
   }
 
-  async borrowAsync(
+ async borrowAsync(
     userId: UserId,
     borrowableOrQuery: BorrowableId | string | SearchCriteria,
   ): Promise<LoanRecord> {
     try {
-      console.log('[library] borrowAsync');
-      const numericUserId = Number(userId);
-      await this.usersService.findById(userId);
+      const numericUserId = normalizeUserId(userId);
+      const validTarget = validateBorrowableTarget(borrowableOrQuery);
+
+      await this.usersService.findById(numericUserId);
       const item =
-        await this.borrowablesService.findBorrowableOrThrow(borrowableOrQuery);
+        await this.borrowablesService.findBorrowableOrThrow(validTarget);
       const numericBorrowableId = Number(item.id);
 
       const dueDate = new Date();
@@ -82,6 +192,7 @@ export class LoansService {
         const updatedBorrowable = await tx.borrowable.updateMany({
           where: {
             id: numericBorrowableId,
+            isDeleted: false,
             copiesNumber: { gt: 0 },
           },
           data: {
@@ -104,9 +215,7 @@ export class LoansService {
         });
       });
 
-      const loan: LoanRecord = [item.id, userId, dueDate];
-      await Promise.resolve();
-      return loan;
+      return [item.id, numericUserId, dueDate];
     } catch (error: unknown) {
       if (
         error instanceof NotFoundException ||
@@ -123,9 +232,16 @@ export class LoansService {
           { errorCode: 'ALREADY_BORROWED' },
         );
       }
-      throw new BadRequestException(`Borrow failed: ${errorMessage(error)}`, {
-        errorCode: 'BORROW_FAILED',
-      });
+
+      this.logger.error(
+        'Unexpected error in borrowAsync',
+        error instanceof Error ? error.stack : String(error),
+      );
+
+      throw new BadRequestException(
+        'Unable to complete borrow operation due to an unexpected error',
+        { errorCode: 'BORROW_FAILED' },
+      );
     }
   }
 
@@ -134,11 +250,12 @@ export class LoansService {
     borrowableOrQuery: BorrowableId | string | SearchCriteria,
   ): Promise<void> {
     try {
-      console.log('[library] returnAsync');
-      const numericUserId = Number(userId);
-      await this.usersService.findById(userId);
+      const numericUserId = normalizeUserId(userId);
+      const validTarget = validateBorrowableTarget(borrowableOrQuery);
+
+      await this.usersService.findById(numericUserId);
       const item =
-        await this.borrowablesService.findBorrowableOrThrow(borrowableOrQuery);
+        await this.borrowablesService.findBorrowableOrThrow(validTarget);
       const numericBorrowableId = Number(item.id);
 
       await this.prisma.$transaction(async (tx) => {
@@ -162,8 +279,6 @@ export class LoansService {
           data: { copiesNumber: { increment: 1 } },
         });
       });
-
-      await Promise.resolve();
     } catch (error: unknown) {
       if (
         error instanceof NotFoundException ||
@@ -171,9 +286,16 @@ export class LoansService {
       ) {
         throw error;
       }
-      throw new BadRequestException(`Return failed: ${errorMessage(error)}`, {
-        errorCode: 'RETURN_FAILED',
-      });
+
+      this.logger.error(
+        'Unexpected error in returnAsync',
+        error instanceof Error ? error.stack : String(error),
+      );
+
+      throw new BadRequestException(
+        'Unable to complete return operation due to an unexpected error',
+        { errorCode: 'RETURN_FAILED' },
+      );
     }
   }
 
@@ -185,6 +307,7 @@ export class LoansService {
       },
     });
   }
+
   getUserActiveLoans(userId: number) {
     return this.prisma.loanRecord.findMany({
       where: {

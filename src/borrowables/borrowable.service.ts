@@ -65,6 +65,34 @@ function requireNonNegativeInteger(
 
   return value;
 }
+function requirePositiveInteger(
+  value: unknown,
+  fallback: number,
+  fieldName: string,
+): number {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  const labels: Record<string, string> = {
+    totalCopies: 'copies',
+  };
+
+  const label = labels[fieldName] ?? fieldName;
+
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0
+  ) {
+    throw new BadRequestException(
+      `Please provide a valid positive number of ${label}`,
+    );
+  }
+
+  return value;
+}
 
 function mapTypeToPrisma(rawType: unknown): 'BOOK' | 'DVD' | 'MAGAZINE' {
   if (typeof rawType !== 'string') {
@@ -93,11 +121,11 @@ export class BorrowablesService {
     }
 
     const prismaType = mapTypeToPrisma(dto.type);
-    const totalCopies = requireNonNegativeInteger(
-      dto.totalCopies,
-      1,
-      'totalCopies',
-    );
+   const totalCopies = requirePositiveInteger(
+  dto.totalCopies,
+  1,
+  'totalCopies',
+);
     const title = dto.title.trim();
 
     if (prismaType === 'BOOK') {
@@ -205,11 +233,11 @@ export class BorrowablesService {
     }
 
     const prismaType = mapTypeToPrisma(dto.type);
-    const totalCopies = requireNonNegativeInteger(
-      dto.totalCopies,
-      1,
-      'totalCopies',
-    );
+    const totalCopies = requirePositiveInteger(
+  dto.totalCopies,
+  1,
+  'totalCopies',
+);
     const title = dto.title.trim();
 
     if (prismaType === 'BOOK') {
@@ -338,7 +366,7 @@ export class BorrowablesService {
     let nextCopiesNumber = item.copiesNumber;
 
     if (patch.totalCopies !== undefined) {
-      nextTotalCopies = requireNonNegativeInteger(
+      nextTotalCopies = requirePositiveInteger(
         patch.totalCopies,
         item.totalCopies,
         'totalCopies',
@@ -469,8 +497,9 @@ export class BorrowablesService {
       throw new NotFoundException('We could not find that item');
     }
 
-    const item = await this.prisma.borrowable.findUnique({
-      where: { id: numericId },
+   
+    const item = await this.prisma.borrowable.findFirst({
+      where: { id: numericId, isDeleted: false },
       include: {
         book: true,
         dvd: true,
@@ -506,7 +535,7 @@ export class BorrowablesService {
     const numericRelease =
       query.release !== undefined ? Number(query.release) : undefined;
 
-    const where = {
+    const where = {isDeleted: false,
       ...(numericId !== undefined && Number.isInteger(numericId)
         ? { id: numericId }
         : {}),
@@ -514,7 +543,7 @@ export class BorrowablesService {
       ...(query.title
         ? {
             title: {
-              equals: query.title.trim(),
+               contains: query.title.trim(),
               mode: 'insensitive' as const,
             },
           }
@@ -526,7 +555,7 @@ export class BorrowablesService {
               ...(query.author
                 ? {
                     author: {
-                      equals: query.author.trim(),
+                      contains: query.author.trim(),
                       mode: 'insensitive' as const,
                     },
                   }
@@ -577,13 +606,61 @@ export class BorrowablesService {
   }
 
   async findByCriteria(criteria: SearchCriteria) {
-    const { items } = await this.findPaginated(
-      criteria as PaginatedBorrowablesQuery,
-    );
-    return items;
+    const normalizedType =
+      criteria.type !== undefined ? mapTypeToPrisma(criteria.type) : undefined;
+    const numericId =
+      criteria.id !== undefined ? Number(criteria.id) : undefined;
+    const numericRelease =
+      criteria.release !== undefined && String(criteria.release).trim() !== ''
+        ? Number(criteria.release)
+        : undefined;
+
+    const items = await this.prisma.borrowable.findMany({
+      where: {
+        isDeleted: false,
+        ...(numericId !== undefined && Number.isInteger(numericId)
+          ? { id: numericId }
+          : {}),
+        ...(normalizedType !== undefined ? { type: normalizedType } : {}),
+        ...(criteria.title
+          ? {
+              title: {
+                contains: criteria.title.trim(),
+                mode: 'insensitive' as const,
+              },
+            }
+          : {}),
+        ...(criteria.author ||
+        (numericRelease !== undefined && !Number.isNaN(numericRelease))
+          ? {
+              book: {
+                ...(criteria.author
+                  ? {
+                      author: {
+                        contains: criteria.author.trim(),
+                        mode: 'insensitive' as const,
+                      },
+                    }
+                  : {}),
+                ...(numericRelease !== undefined && !Number.isNaN(numericRelease)
+                  ? { release: numericRelease }
+                  : {}),
+              },
+            }
+          : {}),
+      },
+      orderBy: { id: 'asc' },
+      include: {
+        book: true,
+        magazine: true,
+        dvd: true,
+      },
+    });
+
+    return this.rankByTitleRelevance(items, criteria.title);
   }
 
-  async findBorrowableOrThrow(
+ async findBorrowableOrThrow(
     target: BorrowableId | string | SearchCriteria,
   ) {
     if (typeof target === 'number') {
@@ -593,11 +670,27 @@ export class BorrowablesService {
     const criteria: SearchCriteria =
       typeof target === 'string' ? { title: target } : target;
 
-    if (!criteria.title) {
+    const hasId =
+      criteria.id !== undefined &&
+      String(criteria.id).trim() !== '' &&
+      Number.isInteger(Number(criteria.id)) &&
+      Number(criteria.id) > 0;
+
+    if (hasId) {
+      return this.findById(Number(criteria.id));
+    }
+
+    const normalizedTitle =
+      typeof criteria.title === 'string' ? criteria.title.trim() : '';
+
+    if (!normalizedTitle) {
       throw new BadRequestException('Please provide a title');
     }
 
-    const matches = await this.findByCriteria(criteria);
+    const matches = await this.findByCriteria({
+      ...criteria,
+      title: normalizedTitle,
+    });
 
     if (matches.length === 0) {
       throw new NotFoundException('No item matches that title');
@@ -610,31 +703,90 @@ export class BorrowablesService {
     }
 
     return matches[0];
-  }
-
-  async remove(id: BorrowableId): Promise<void> {
-    const numericId = Number(id);
-    const item = await this.findById(numericId);
-
-    const activeLoansCount = await this.prisma.loanRecord.count({
-      where: {
-        borrowableId: numericId,
-        returnedAt: null,
-      },
-    });
-
-    if (activeLoansCount > 0 || item.copiesNumber < item.totalCopies) {
-      throw new BadRequestException(
-        'Cannot delete an item while copies are currently borrowed',
-      );
+  }  private rankByTitleRelevance<T extends { title: string; id: number }>(
+    items: T[],
+    rawQuery?: string,
+  ): T[] {
+    if (!rawQuery || rawQuery.trim().length === 0) {
+      return [...items].sort((a, b) => a.id - b.id);
     }
 
-    await this.prisma.borrowable.delete({
-      where: { id: numericId },
+    const q = rawQuery.trim().toLowerCase();
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordBoundaryRegex = new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}([^\\p{L}\\p{N}_]|$)`, 'iu');
+
+    const score = (title: string): number => {
+      const t = title.toLowerCase();
+      if (t === q) return 0;
+      if (t.startsWith(q)) return 1;
+      if (wordBoundaryRegex.test(t)) return 2;
+      return 3;
+    };
+
+    return [...items].sort((a, b) => {
+      const diff = score(a.title) - score(b.title);
+      if (diff !== 0) return diff;
+
+      const lenDiff = a.title.length - b.title.length;
+      if (lenDiff !== 0) return lenDiff;
+
+      return a.title.localeCompare(b.title);
     });
   }
+
+ async remove(id: BorrowableId): Promise<void> {
+    const numericId = Number(id);
+    await this.findById(numericId);
+
+    await this.prisma.$transaction(async (tx) => {
+      const currentItem = await tx.borrowable.findFirst({
+        where: {
+          id: numericId,
+          isDeleted: false,
+        },
+      });
+
+      if (!currentItem) {
+        throw new NotFoundException('We could not find that item');
+      }
+
+      const activeLoansCount = await tx.loanRecord.count({
+        where: {
+          borrowableId: numericId,
+          returnedAt: null,
+        },
+      });
+
+      if (
+        activeLoansCount > 0 ||
+        currentItem.copiesNumber < currentItem.totalCopies
+      ) {
+        throw new BadRequestException(
+          'Cannot delete an item while copies are currently borrowed',
+        );
+      }
+
+      const updated = await tx.borrowable.updateMany({
+        where: {
+          id: numericId,
+          isDeleted: false,
+        },
+        data: {
+          isDeleted: true,
+          deletedAt: new Date(),
+          copiesNumber: 0,
+        },
+      });
+
+      if (updated.count === 0) {
+        throw new NotFoundException('We could not find that item');
+      }
+    });
+  }
+   
    findSummaryList() {
     return this.prisma.borrowable.findMany({
+      where: { isDeleted: false },
       orderBy: { title: 'asc' },
       select: {
         id: true,
@@ -646,6 +798,7 @@ export class BorrowablesService {
   }
   getBorrowableTotals() {
     return this.prisma.borrowable.aggregate({
+      where: { isDeleted: false },
       _count: { _all: true },
       _sum: {
         totalCopies: true,
@@ -660,6 +813,7 @@ export class BorrowablesService {
   groupBorrowablesByType() {
     return this.prisma.borrowable.groupBy({
       by: ['type'],
+      where: { isDeleted: false },
       _count: { _all: true },
       _sum: {
         copiesNumber: true,

@@ -49,9 +49,12 @@ describe('HTTP user ownership authorization', () => {
     process.env.JWT_SECRET = JWT_SECRET;
     jwtService = new JwtService({ secret: JWT_SECRET });
 
-    const usersService = new UsersService();
-    ownUserId = usersService.createUser('Owner', 'owner@example.com').id;
-    otherUserId = usersService.createUser('Other', 'other@example.com').id;
+    ownUserId = 1;
+    otherUserId = 2;
+    const usersService = {
+      findById: async (id: UserId) => ({ id }),
+      existsById: async () => true,
+    };
 
     borrowCalls = [];
     returnCalls = [];
@@ -82,7 +85,7 @@ describe('HTTP user ownership authorization', () => {
 
     app = moduleRef.createNestApplication();
     app.useGlobalGuards(
-      new JwtAuthGuard(jwtService, new Reflector()),
+      new JwtAuthGuard(jwtService, new Reflector(), usersService as never),
       new RolesGuard(new Reflector()),
     );
     await app.init();
@@ -275,7 +278,7 @@ describe('HTTP user ownership authorization', () => {
       `/users/${ownUserId}`,
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
   });
 
   it('rejects missing and invalid bearer tokens', async () => {

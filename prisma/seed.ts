@@ -9,6 +9,7 @@ import {
 } from '../generated/prisma/client.js';
 
 const PASSWORD_HASH_BYTES = 64;
+const DEFAULT_SEED_LOAN_DAYS = 14;
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -70,6 +71,7 @@ async function main() {
     where: {
       title: 'an title',
       type: BorrowableType.BOOK,
+      isDeleted: false,
     },
   });
 
@@ -96,6 +98,7 @@ async function main() {
     where: {
       title: 'an magazine',
       type: BorrowableType.MAGAZINE,
+      isDeleted: false,
     },
   });
 
@@ -119,6 +122,7 @@ async function main() {
     where: {
       title: 'an dvd',
       type: BorrowableType.DVD,
+      isDeleted: false,
     },
   });
 
@@ -147,10 +151,14 @@ async function main() {
   });
 
   if (!existingLoan) {
+    const dueDate = new Date();
+    dueDate.setDate(dueDate.getDate() + DEFAULT_SEED_LOAN_DAYS);
+
     await prisma.loanRecord.create({
       data: {
         userId: member.id,
         borrowableId: book.id,
+        dueDate,
       },
     });
   }
